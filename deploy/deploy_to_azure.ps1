@@ -1,0 +1,245 @@
+<#
+.SYNOPSIS
+    Create (optionally) and deploy the DMS Datastore Portal web app.
+
+.DESCRIPTION
+    The portal runs as its own App Service, next to -- and independent of -- the existing
+    apps. It uses the same container image, plan and Azure Files share as the production
+    datastore app, but its own site, its own directory on the share and its own state, so
+    nothing existing is modified.
+
+      1. -CreateWebApp: creates the site (a "sitecontainers" Linux app on the shared plan)
+         with the same container image, mount and settings as the source app. Registry
+         credentials, the storage key and CARTO_API_KEY are read from Azure at run time and
+         never printed or stored.
+      2. Stages the portal, its plugins' sources and dvue from their git working trees
+         (tracked + untracked-but-not-ignored files only, so data directories never upload)
+         together with deploy/run_server.sh and deploy/apps.azure.yaml, and azcopy's them
+         to <share>/<RemoteAppDir>. run_server.sh installs them at start-up, so feature
+         branches can be tested before they are merged.
+      3. -RestartApp: restarts the site and waits for /ready.
+
+    Every environment-specific value is a parameter. Use -WhatIf first: it prints what
+    would be created and does an azcopy dry run, and changes nothing.
+
+.EXAMPLE
+    ./deploy/deploy_to_azure.ps1 -CreateWebApp -WhatIf
+    ./deploy/deploy_to_azure.ps1 -CreateWebApp -RestartApp
+    ./deploy/deploy_to_azure.ps1 -RestartApp          # code update
+#>
+[CmdletBinding()]
+param(
+    [string]$WebAppName = "deltadash",
+    [string]$ResourceGroup = "dwrbdo_dash_rg",
+    [string]$PlanName = "ASP-dwrbdodashrg-aa71",
+    # An existing app whose container image, registry login, mount and settings are copied.
+    [string]$SourceWebApp = "dwrbdodatastore",
+    [string]$StorageAccountName = "dwrbdodashstore",
+    [string]$FileShareName = "data",
+    [string]$RemoteAppDir = "dms_datastore_portal",
+    # Directory that contains the sibling repositories (dvue, cdec_maps, dms_datastore_ui, ...).
+    [string]$SourceRoot = (Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $PSCommandPath))),
+    [switch]$CreateWebApp,
+    [switch]$CopyFiles = $true,
+    [switch]$RestartApp,
+    [int]$SasExpiryMinutes = 30,
+    [int]$WarmUpTimeoutMinutes = 20,
+    [switch]$SkipWarmUp,
+    [switch]$WhatIf
+)
+
+$ErrorActionPreference = "Stop"
+$PortalRoot = Split-Path -Parent (Split-Path -Parent $PSCommandPath)
+$SourceRoot = (Resolve-Path -LiteralPath $SourceRoot).Path
+
+# Package -> local working tree. The sample plugin lives inside the portal repo.
+$Sources = [ordered]@{
+    "dvue"                 = Join-Path $SourceRoot "dvue"
+    "cdec_maps"            = Join-Path $SourceRoot "cdec_maps"
+    "dms_datastore_ui"     = Join-Path $SourceRoot "dms_datastore_ui"
+    "dms_datastore_portal" = $PortalRoot
+}
+$SamplePlugin = Join-Path $PortalRoot "examples\portal_sample_plugin"
+$SkipDirs = @(".git", "__pycache__", ".pytest_cache", "tests", "docs", "notebooks", "conda.recipe", ".vscode", ".github", "deploy", "examples")
+
+function Assert-Tools {
+    foreach ($tool in "az", "azcopy", "git") {
+        if (-not (Get-Command $tool -ErrorAction SilentlyContinue)) { throw "'$tool' not found on PATH." }
+    }
+}
+
+function Get-AppSetting {
+    # Reads one setting of the source app; returns $null when absent. Never printed.
+    param([string]$Name)
+    $v = az webapp config appsettings list -g $ResourceGroup -n $SourceWebApp --query "[?name=='$Name'].value | [0]" -o tsv
+    if ($v) { return $v } else { return $null }
+}
+
+function Test-WebAppExists {
+    $name = az webapp list -g $ResourceGroup --query "[?name=='$WebAppName'].name | [0]" -o tsv
+    return [bool]$name
+}
+
+function New-PortalWebApp {
+    $exists = Test-WebAppExists
+    if ($exists) {
+        Write-Host "==> Web app '$WebAppName' already exists; completing any missing configuration." -ForegroundColor Yellow
+    }
+    $image = az webapp sitecontainers list -g $ResourceGroup -n $SourceWebApp --query "[?isMain].image | [0]" -o tsv
+    if (-not $image) { throw "Could not read the container image of '$SourceWebApp'." }
+    $startup = "-d /home/data/$RemoteAppDir"
+    Write-Host "==> Will create '$WebAppName' in '$ResourceGroup' on plan '$PlanName'" -ForegroundColor Cyan
+    Write-Host "    container image : $image" -ForegroundColor DarkGray
+    Write-Host "    startup command : $startup" -ForegroundColor DarkGray
+    Write-Host "    mount           : $StorageAccountName/$FileShareName -> /home/data (same share as '$SourceWebApp')" -ForegroundColor DarkGray
+    Write-Host "    settings        : web sockets on, always on, 1 worker, health /health, warm-up /ready" -ForegroundColor DarkGray
+    if ($WhatIf) { Write-Host "==> -WhatIf: nothing created." -ForegroundColor Yellow; return }
+
+    if (-not $exists) {
+        az webapp create -g $ResourceGroup -p $PlanName -n $WebAppName --sitecontainers-app | Out-Null
+    }
+
+    $hasContainer = az webapp sitecontainers list -g $ResourceGroup -n $WebAppName --query "[0].name" -o tsv
+    if (-not $hasContainer) {
+        # Azure never returns the registry password from app settings, so read it from the
+        # registry itself (admin login) at run time; it is not printed or stored.
+        $user = Get-AppSetting "DOCKER_REGISTRY_SERVER_USERNAME"
+        $registryUrl = Get-AppSetting "DOCKER_REGISTRY_SERVER_URL"
+        $registry = ($registryUrl -replace '^https?://', '') -replace '\.azurecr\.io.*$', ''
+        $pass = az acr credential show --name $registry --query "passwords[0].value" -o tsv
+        if (-not ($user -and $pass)) { throw "Could not read registry credentials for '$registry' (is the ACR admin user enabled?)." }
+        az webapp sitecontainers create -g $ResourceGroup -n $WebAppName --container-name main --image $image --is-main true `
+            --startup-cmd $startup --registry-username $user --registry-password $pass | Out-Null
+    }
+
+    $hasMount = az webapp config storage-account list -g $ResourceGroup -n $WebAppName --query "[?name=='data'].name | [0]" -o tsv
+    if (-not $hasMount) {
+        $key = az storage account keys list -g $ResourceGroup --account-name $StorageAccountName --query "[0].value" -o tsv
+        az webapp config storage-account add -g $ResourceGroup -n $WebAppName --custom-id data --storage-type AzureFiles `
+            --account-name $StorageAccountName --share-name $FileShareName --access-key $key --mount-path /home/data | Out-Null
+    }
+
+    $settings = @(
+        "WEBSITES_ENABLE_APP_SERVICE_STORAGE=false",
+        "WEBSITE_WARMUP_PATH=/ready", "WEBSITE_WARMUP_STATUSES=200", "WEBSITES_CONTAINER_START_TIME_LIMIT=900",
+        "WEBSITE_HEALTHCHECK_MAXPINGFAILURES=10"
+    )
+    $carto = Get-AppSetting "CARTO_API_KEY"
+    if ($carto) { $settings += "CARTO_API_KEY=$carto" }
+    az webapp config appsettings set -g $ResourceGroup -n $WebAppName --settings $settings | Out-Null
+
+    $cfg = Join-Path ([System.IO.Path]::GetTempPath()) "portal-config-$WebAppName.json"
+    Set-Content -LiteralPath $cfg -Value '{"healthCheckPath": "/health"}' -Encoding ascii
+    try {
+        az webapp config set -g $ResourceGroup -n $WebAppName --always-on true --web-sockets-enabled true --number-of-workers 1 | Out-Null
+        az webapp config set -g $ResourceGroup -n $WebAppName --generic-configurations "@$cfg" | Out-Null
+    }
+    finally { Remove-Item -LiteralPath $cfg -ErrorAction SilentlyContinue }
+    az webapp update -g $ResourceGroup -n $WebAppName --https-only true | Out-Null
+    Write-Host "==> Created https://$WebAppName.azurewebsites.net (not started with code yet)." -ForegroundColor Green
+}
+
+function Copy-TrackedFiles {
+    # git's own view of "what belongs to the project": tracked + untracked-not-ignored.
+    param([string]$Repo, [string]$Dest)
+    Push-Location $Repo
+    try { $files = git ls-files --cached --others --exclude-standard } finally { Pop-Location }
+    foreach ($rel in $files) {
+        $top = ($rel -split '[\\/]')[0]
+        if ($SkipDirs -contains $top -and ($rel -match '[\\/]')) { continue }
+        $src = Join-Path $Repo $rel
+        if (-not (Test-Path -LiteralPath $src -PathType Leaf)) { continue }
+        $dst = Join-Path $Dest $rel
+        New-Item -ItemType Directory -Force (Split-Path -Parent $dst) | Out-Null
+        Copy-Item -LiteralPath $src -Destination $dst
+    }
+}
+
+function New-Staging {
+    $stage = Join-Path ([System.IO.Path]::GetTempPath()) ("portal-stage-" + [guid]::NewGuid().ToString("N").Substring(0, 8))
+    New-Item -ItemType Directory -Path $stage | Out-Null
+    foreach ($pkg in $Sources.Keys) {
+        $repo = $Sources[$pkg]
+        if (-not (Test-Path -LiteralPath $repo)) { Write-Warning "Skipping ${pkg}: $repo not found"; continue }
+        $branch = git -C $repo branch --show-current
+        Write-Host ("==> Staging {0,-22} {1}  [{2}]" -f $pkg, $repo, $branch) -ForegroundColor Cyan
+        Copy-TrackedFiles -Repo $repo -Dest (Join-Path $stage "src\$pkg")
+    }
+    if (Test-Path -LiteralPath $SamplePlugin) {
+        Write-Host "==> Staging portal_sample_plugin" -ForegroundColor Cyan
+        Copy-Item -LiteralPath $SamplePlugin -Destination (Join-Path $stage "src\portal_sample_plugin") -Recurse
+        Get-ChildItem (Join-Path $stage "src\portal_sample_plugin") -Recurse -Force -Directory |
+            Where-Object { $_.Name -in "__pycache__", "portal_sample.egg-info" } | Remove-Item -Recurse -Force
+    }
+    Copy-Item (Join-Path $PortalRoot "deploy\run_server.sh") (Join-Path $stage "run_server.sh")
+    Copy-Item (Join-Path $PortalRoot "deploy\apps.azure.yaml") (Join-Path $stage "apps.yaml")
+    Copy-Item (Join-Path $PortalRoot "deploy\logo.png") (Join-Path $stage "logo.png")
+    return $stage
+}
+
+function Copy-ToShare {
+    param([string]$Stage)
+    Write-Host "==> Generating a short-lived SAS token (no secrets stored on disk)..." -ForegroundColor Cyan
+    $expiry = (Get-Date).ToUniversalTime().AddMinutes($SasExpiryMinutes).ToString("yyyy-MM-ddTHH:mm:ssZ")
+    $sas = az storage share generate-sas --account-name $StorageAccountName --name $FileShareName --permissions rcwl --expiry $expiry --https-only --output tsv
+    if (-not $sas) { throw "Could not create a SAS token for '$StorageAccountName'. Run 'az login' with access to it." }
+    $url = "https://$StorageAccountName.file.core.windows.net/$FileShareName/$RemoteAppDir/?$sas"
+    $env:AZCOPY_CRED_TYPE = "Anonymous"
+    try {
+        $azcopyArgs = @("copy", "$Stage\*", $url, "--overwrite=true", "--recursive", "--check-length=true", "--log-level=INFO")
+        if ($WhatIf) { $azcopyArgs += "--dry-run" }
+        Write-Host "==> Copying staged files -> share:$RemoteAppDir ..." -ForegroundColor Cyan
+        & azcopy @azcopyArgs
+        if ($LASTEXITCODE -ne 0) { throw "azcopy exited with code $LASTEXITCODE" }
+    }
+    finally { Remove-Item Env:\AZCOPY_CRED_TYPE -ErrorAction SilentlyContinue }
+}
+
+function Get-AppUrl { "https://$WebAppName.azurewebsites.net" }
+
+function Invoke-Probe {
+    param([string]$Path, [string]$UserAgent = "deploy-warmup")
+    $out = @(& curl.exe -s -m 60 -A $UserAgent -w "`n%{http_code}" "$(Get-AppUrl)$Path" 2>$null)
+    $code = 0
+    if ($out.Count -gt 0) { [void][int]::TryParse([string]$out[-1], [ref]$code) }
+    $body = if ($out.Count -gt 1) { ($out[0..($out.Count - 2)] -join "`n") } else { "" }
+    return @{ Code = $code; Body = $body }
+}
+
+function Wait-ForReady {
+    $started = Get-Date
+    $deadline = $started.AddMinutes($WarmUpTimeoutMinutes)
+    $last = ""
+    Write-Host "==> Waiting for /ready (up to $WarmUpTimeoutMinutes min)..." -ForegroundColor Cyan
+    while ((Get-Date) -lt $deadline) {
+        $r = Invoke-Probe "/ready"
+        $elapsed = ((Get-Date) - $started).TotalSeconds
+        if ($r.Code -eq 200) { Write-Host ("==> Ready after {0:N0}s: {1}" -f $elapsed, $r.Body.Trim()) -ForegroundColor Green; return }
+        $state = if ($r.Code -eq 0) { "not reachable yet" } else { "HTTP $($r.Code): $($r.Body.Trim())" }
+        if ($state -ne $last) { Write-Host ("    [{0,4:N0}s] {1}" -f $elapsed, $state) -ForegroundColor DarkGray; $last = $state }
+        Start-Sleep -Seconds 10
+    }
+    throw "Timed out after $WarmUpTimeoutMinutes minutes waiting for /ready."
+}
+
+Assert-Tools
+if ($CreateWebApp) { New-PortalWebApp }
+
+if ($CopyFiles) {
+    $stage = New-Staging
+    try { Copy-ToShare -Stage $stage }
+    finally { Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue }
+}
+
+if ($RestartApp -and -not $WhatIf) {
+    # One restart per deploy: stop/start once (config writes above ran before the first start).
+    Write-Host "==> Restarting '$WebAppName'..." -ForegroundColor Cyan
+    az webapp stop -g $ResourceGroup -n $WebAppName | Out-Null
+    az webapp start -g $ResourceGroup -n $WebAppName | Out-Null
+    if (-not $SkipWarmUp) {
+        Wait-ForReady
+        $r = Invoke-Probe "/" "Mozilla/5.0 (deploy warm-up ping)"
+        Write-Host "==> GET / -> HTTP $($r.Code)  $(Get-AppUrl)" -ForegroundColor Green
+    }
+}
+elseif ($RestartApp) { Write-Host "==> Skipping restart (-WhatIf)." -ForegroundColor Yellow }

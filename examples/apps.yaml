@@ -1,0 +1,41 @@
+# Run:  dms-datastore-portal serve --config examples/apps.yaml
+#
+# Besides apps found through installed packages (entry points), this file can
+#   * add an app from any importable function  (factory: module:function)
+#   * add a card for an app hosted elsewhere   (url: ...)
+#   * retitle, reorder, configure or hide an installed plugin's app (same path, no factory/url)
+# Relative paths are relative to this file.
+
+portal:
+  title: DMS Datastore Apps
+  subtitle: Applications built on the DWR Delta Modeling datastore.
+  logo: ../../dms_datastore_ui/dms_datastore_ui/california-department-of-water-resources-logo.png
+
+apps:
+  # Adjust the packaged sample plugin: give it settings (arrive as ctx.config).
+  - path: tide-explorer
+    config:
+      repo_dir: /path/to/continuous
+
+  # The cdec-maps package registers itself; this only tells it where its saved data is
+  # (default: ./cdec_db in the directory the portal is started from).
+  # - path: cdec-map-explorer
+  #   config:
+  #     dbase_dir: /home/data/cdec-maps/cdec_db
+
+  # Smallest app: a no-argument function returning a Panel object.
+  - title: Hello (YAML sample)
+    description: A function registered from this file only; no packaging needed.
+    path: hello
+    factory: portal_sample.hello:make_app
+    tags: [sample, yaml]
+    order: 20
+
+  # Apps that are deployed on their own simply get a card that links out.
+  # (cdec-maps and dms_datastore_ui are installed as plugins and appear by themselves.
+  # A YAML entry with the same path would replace the plugin.)
+  - title: USGS Map Explorer
+    description: Browse USGS NWIS stations on a map and plot their time series.
+    url: https://usgsmaps.azurewebsites.net/usgs-map-explorer
+    tags: [maps, usgs]
+    order: 60

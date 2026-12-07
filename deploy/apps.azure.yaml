@@ -1,0 +1,30 @@
+# Portal configuration for the Azure web app (uploaded as apps.yaml next to run_server.sh).
+# Paths are inside the container, where the Azure Files share is mounted at /home/data.
+# The plugins register themselves; this file only configures them and adds link-out cards.
+
+portal:
+  title: DMS Datastore Apps
+  subtitle: Applications built on the DWR Delta Modeling datastore.
+  logo: logo.png   # uploaded next to this file
+
+apps:
+  - path: datastore
+    config:
+      repo_dir: /home/data/dms_datastore_ui/continuous
+      # Local, per-container cache; a fresh container restores the snapshot that the
+      # production datastore app publishes (read-only here: cache "restore" never warms
+      # or publishes, so the portal cannot disturb production).
+      cache_root: /tmp/dms_datastore_ui_cache
+      snapshot_dir: /home/data/dms_datastore_ui/cache_snapshots/continuous
+      cache: restore
+
+  - path: cdec-map-explorer
+    config:
+      dbase_dir: /home/data/cdec-maps/cdec_db
+
+  # Apps that are still deployed on their own link out.
+  - title: USGS Map Explorer
+    description: Browse USGS NWIS stations on a map and plot their time series.
+    url: https://usgsmaps.azurewebsites.net/usgs-map-explorer
+    tags: [maps, usgs]
+    order: 60

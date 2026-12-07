@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "portal_sample"
+version = "0.1.0"
+description = "Sample plugin for dms_datastore_portal"
+requires-python = ">=3.9"
+dependencies = ["dms_datastore_portal", "numpy", "pandas", "panel", "bokeh", "panel-material-ui"]
+
+# This is the whole registration: group = "dms_datastore_portal.apps", value = module:AppSpec
+[project.entry-points."dms_datastore_portal.apps"]
+tide_explorer = "portal_sample:TIDE_APP"
+
+[tool.setuptools]
+packages = ["portal_sample"]
