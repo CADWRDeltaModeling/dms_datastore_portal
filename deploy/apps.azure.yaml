@@ -8,6 +8,13 @@ portal:
   logo: logo.png   # uploaded next to this file
 
 apps:
+  - path: d1641-compliance
+    config:
+      # Real datastore data (synthetic data is only used with "demo: true").
+      repo_dir: /home/data/dms_datastore_ui/continuous
+      repo_level: screened
+      cache_hours: 1
+
   - path: datastore
     config:
       repo_dir: /home/data/dms_datastore_ui/continuous

@@ -20,7 +20,7 @@ python -m pip install --upgrade --no-deps git+https://github.com/CADWRDeltaModel
 
 # Sources uploaded by deploy_to_azure.ps1 (no .git there, hence the pretend version).
 export SETUPTOOLS_SCM_PRETEND_VERSION=0.0.0
-for pkg in dvue cdec_maps dms_datastore_ui dms_datastore_portal portal_sample_plugin; do
+for pkg in dvue cdec_maps dms_datastore_ui d1641_compliance dms_datastore_portal portal_sample_plugin; do
   if [ -d "src/$pkg" ]; then
     python -m pip install --no-deps --force-reinstall "src/$pkg"
   fi

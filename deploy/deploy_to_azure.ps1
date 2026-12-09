@@ -57,6 +57,7 @@ $Sources = [ordered]@{
     "dvue"                 = Join-Path $SourceRoot "dvue"
     "cdec_maps"            = Join-Path $SourceRoot "cdec_maps"
     "dms_datastore_ui"     = Join-Path $SourceRoot "dms_datastore_ui"
+    "d1641_compliance"     = Join-Path $SourceRoot "d1641_compliance"
     "dms_datastore_portal" = $PortalRoot
 }
 $SamplePlugin = Join-Path $PortalRoot "examples\portal_sample_plugin"
