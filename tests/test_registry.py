@@ -1,9 +1,9 @@
 import logging
+from pathlib import Path
 
 import pytest
-
 from dms_datastore_portal import registry as reg
-from dms_datastore_portal.spec import AppSpec
+from dms_datastore_portal.spec import AppContext, AppSpec
 
 LOG = logging.getLogger("test")
 
@@ -88,6 +88,16 @@ def test_yaml_entry_without_factory_adjusts_installed_app(entry_points):
     (only,) = registry.specs
     assert only.title == "Renamed" and only.config == {"keep": 1, "x": 2}
     assert registry.visible() == [] and registry.hosted() == []  # disabled apps are hidden
+
+
+def test_stateless_is_off_by_default_and_yaml_can_change_it(entry_points):
+    entry_points({reg.APPS_GROUP: [FakeEntryPoint("a", spec("A", "a")), FakeEntryPoint("b", spec("B", "b", stateless=True))]})
+    plain = reg.build_registry({}, LOG)
+    assert {s.path: s.stateless for s in plain.specs} == {"a": False, "b": True}
+    config = {"apps": [{"path": "a", "stateless": True}, {"path": "b", "stateless": False}]}
+    tuned = reg.build_registry(config, LOG)
+    assert {s.path: s.stateless for s in tuned.specs} == {"a": True, "b": False}
+    assert AppContext(spec=tuned.specs[0], state_dir=Path(".")).stateless is True
 
 
 def test_yaml_entry_with_factory_replaces_installed_app(entry_points):

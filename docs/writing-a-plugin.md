@@ -166,6 +166,28 @@ should key it on that cookie and store it under their own `ctx.state_dir`, so ap
 session = SessionManager(cookie_name=ctx.cookie_name, cache_dir=ctx.state_dir / "session", persist=True)
 ```
 
+### Stateless dashboards
+
+A simple dashboard that remembers nothing about a visitor should say so:
+
+```python
+AppSpec(..., stateless=True)          # or, in YAML:  {path: my-dash, stateless: true}
+```
+
+A stateless app is served **without the identity cookie**, so no visitor identity is created or looked
+up (`ctx.stateless` is `True`). Keep it that way by making the page a pure function of its URL and of
+shared data:
+
+* Put every control in the URL with `pn.state.location.sync(widget, {"value": "name"})`. A link then
+  reproduces the view, a reload loses nothing, and a browser reconnecting to a restarted or relocated
+  container gets the same view back (the new server session is rebuilt from the URL).
+* Cache shared data (not per-visitor data), under `ctx.state_dir`; that directory belongs to the app,
+  not to a visitor.
+* Do the slow, per-process work once, in `on_startup`, not on the first visitor's request.
+
+Leave `stateless` off (the default) for apps that restore a user's session, such as the datastore explorer
+and the CDEC map. The landing page is always served without the cookie.
+
 ### Apps built on `dvue.DataUI`
 
 Nothing to do: the portal tells dvue where the landing page is, so every `DataUI` page (and its loading
@@ -209,6 +231,7 @@ External cards open in a new tab and take no route on the portal.
 | `extensions` | `()` | Panel extensions to load at startup |
 | `preload`, `on_startup`, `ready` | | Hooks described above |
 | `enabled` | `True` | `False` hides the app |
+| `stateless` | `False` | `True` serves the app without the identity cookie (see *Stateless dashboards*) |
 
 Give **exactly one** of `factory` and `url`. The paths `health`, `ready`, `static`, `ws`,
 `autoload.js`, `metadata`, `favicon.ico` and `assets` are reserved.
@@ -282,5 +305,7 @@ A worked example is [cdec_maps](https://github.com/dwr-psandhu/cdec_maps) (`cdec
 
 ## Known limitations
 
+- After a server restart, an open stateless page reconnects and rebuilds its view from the URL, but the
+  browser's address bar stops following later control changes until the page is reloaded.
 - Apps in one portal share one Python environment and one worker process. An app with conflicting
   dependencies or a large memory footprint should stay a separate deployment with a `url:` card.

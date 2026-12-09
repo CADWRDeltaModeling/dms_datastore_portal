@@ -166,6 +166,7 @@ def live_portal(tmp_path):
         AppSpec(title="Alpha App", description="first", path="alpha", factory=lambda: pn.pane.Markdown("ALPHA-BODY"),
                 tags=["demo"], ready=lambda: (flag["ready"], "alpha warming")),
         AppSpec(title="Beta Nested", path="group/beta", factory=lambda ctx: ctx.page(main=["BETA-BODY"])),
+        AppSpec(title="Dash", path="dash", factory=lambda: pn.pane.Markdown("DASH-BODY"), stateless=True),
         AppSpec(title="Broken App", path="broken", factory=lambda: 1 / 0),
         AppSpec(title="Away", description="elsewhere", url="https://example.org/away"),
     )
@@ -194,3 +195,19 @@ def test_live_server_routes(live_portal):
     for path in ("/alpha", "/group/beta", "/broken"):  # nested route and a failing app still answer
         assert _get(base + path)[0] == 200, path
     assert _get(base + "/away")[0] == 404  # external apps are links only, never routes
+
+
+def _set_cookies(url):
+    with urllib.request.urlopen(url, timeout=30) as r:
+        return r.status, r.headers.get_all("Set-Cookie") or []
+
+
+def test_stateless_apps_get_no_identity_cookie_and_stateful_ones_still_do(live_portal):
+    base, _ = live_portal
+    _get(base + "/health")  # wait until the server answers
+
+    status, cookies = _set_cookies(base + "/dash")
+    assert status == 200 and cookies == []  # nothing about the visitor is minted
+
+    status, cookies = _set_cookies(base + "/alpha")
+    assert status == 200 and any(c.startswith("dvue_user_id=") for c in cookies)

@@ -46,7 +46,7 @@ def list_apps(config_path, verbose):
         click.echo("No apps registered.")
     for spec in sorted(registry.specs, key=lambda s: (s.order, s.title.lower())):
         kind = f"-> {spec.url}" if not spec.hosted else f"/{spec.path}"
-        state = "" if spec.enabled else "  [disabled]"
+        state = ("" if spec.enabled else "  [disabled]") + ("  [stateless]" if spec.stateless else "")
         click.echo(f"{spec.title:<32} {kind:<40} {spec.source}{state}")
 
 

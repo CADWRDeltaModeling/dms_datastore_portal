@@ -16,7 +16,7 @@ LEGACY_GROUP = "dms_datastore_ui.server_plugins"
 
 _SPEC_FIELDS = {
     "title", "description", "path", "factory", "url", "tags", "icon", "order",
-    "config", "extensions", "preload", "on_startup", "ready", "enabled",
+    "config", "extensions", "preload", "on_startup", "ready", "enabled", "stateless",
 }
 
 

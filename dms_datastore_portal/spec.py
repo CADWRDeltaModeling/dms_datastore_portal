@@ -93,6 +93,11 @@ class AppSpec:
     on_startup: Callback = None  # ``f(ctx)``: once, in a background thread, at server start
     ready: Callback = None  # ``f(ctx) -> (bool, detail)``: contributes to ``/ready``
     enabled: bool = True
+    # A simple dashboard that keeps nothing per visitor: everything it shows is a function of the
+    # URL (and shared, cached data).  The portal serves it without the browser identity cookie,
+    # so no visitor identity is minted or looked up.  Leave False for apps that remember a
+    # user's session (the datastore explorer, the CDEC map).
+    stateless: bool = False
     source: str = "code"  # where the spec came from; shown by ``list-apps``
 
     def __post_init__(self):
@@ -130,8 +135,13 @@ class AppContext:
     home_url: str = "/"
     home_label: str = "All apps"
     logo: Optional[str] = None
-    cookie_name: str = "dvue_user_id"  # the portal-wide browser identity cookie
+    cookie_name: str = "dvue_user_id"  # the portal-wide browser identity cookie (unused when stateless)
     logger: logging.Logger = field(default_factory=lambda: logging.getLogger("dms_datastore_portal"))
+
+    @property
+    def stateless(self) -> bool:
+        """True for an app served without per-visitor state (see ``AppSpec.stateless``)."""
+        return self.spec.stateless
 
     @property
     def config(self) -> Dict[str, Any]:

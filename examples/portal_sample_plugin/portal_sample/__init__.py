@@ -18,6 +18,7 @@ TIDE_APP = AppSpec(
     tags=["sample", "plugin"],
     icon="waves",
     order=10,
+    stateless=True,  # everything on the page is a function of its controls: no per-visitor state
     # Imported only when someone opens the app, not when the portal starts.
     factory="portal_sample.tide_explorer:make_app",
     on_startup="portal_sample.tide_explorer:warm_up",

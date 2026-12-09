@@ -166,7 +166,10 @@ def serve(
 
     # Must run before the Bokeh server is created.  It also makes Azure's own
     # pings (Always On, health check) cost nothing instead of building a session.
-    install_session_handler(cookie_name=cookie_name)
+    # Stateless apps, and the landing page (which keeps nothing), are served without the identity cookie.
+    install_session_handler(
+        cookie_name=cookie_name, stateless_paths=["", *(s.path for s in registry.hosted() if s.stateless)]
+    )
 
     extensions = sorted({e for s in registry.hosted() for e in s.extensions})
     pn.extension(
