@@ -62,6 +62,9 @@ $Sources = [ordered]@{
 }
 $SamplePlugin = Join-Path $PortalRoot "examples\portal_sample_plugin"
 $SkipDirs = @(".git", "__pycache__", ".pytest_cache", "tests", "docs", "notebooks", "conda.recipe", ".vscode", ".github", "deploy", "examples")
+# Package data that a repository's .gitignore excludes but the package needs at run time
+# (dms_datastore_ui ignores **/*.csv, which hides its D-1641 regulation tables from git).
+$ExtraData = @{ "dms_datastore_ui" = @("dms_datastore_ui\data") }
 
 function Assert-Tools {
     foreach ($tool in "az", "azcopy", "git") {
@@ -165,6 +168,17 @@ function New-Staging {
         $branch = git -C $repo branch --show-current
         Write-Host ("==> Staging {0,-22} {1}  [{2}]" -f $pkg, $repo, $branch) -ForegroundColor Cyan
         Copy-TrackedFiles -Repo $repo -Dest (Join-Path $stage "src\$pkg")
+        foreach ($rel in @($ExtraData[$pkg])) {
+            if (-not $rel) { continue }
+            $from = Join-Path $repo $rel
+            if (Test-Path -LiteralPath $from) {
+                $to = Join-Path $stage "src\$pkg\$rel"
+                New-Item -ItemType Directory -Force $to | Out-Null
+                Copy-Item -Path (Join-Path $from "*") -Destination $to -Recurse -Force
+                Write-Host "    + package data $rel (not tracked by git)" -ForegroundColor DarkGray
+            }
+            else { Write-Warning "Package data $rel not found in $repo" }
+        }
     }
     if (Test-Path -LiteralPath $SamplePlugin) {
         Write-Host "==> Staging portal_sample_plugin" -ForegroundColor Cyan
