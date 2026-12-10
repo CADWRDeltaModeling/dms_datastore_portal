@@ -221,16 +221,27 @@ function Invoke-Probe {
     return @{ Code = $code; Body = $body }
 }
 
+function Get-BootToken {
+    # "boot=<epoch>" from /health: identifies the running server process.
+    $r = Invoke-Probe "/health"
+    if ($r.Body -match 'boot=(\d+)') { return $Matches[1] }
+    return $null
+}
+
 function Wait-ForReady {
+    param([string]$OldBoot)
     $started = Get-Date
     $deadline = $started.AddMinutes($WarmUpTimeoutMinutes)
     $last = ""
-    Write-Host "==> Waiting for /ready (up to $WarmUpTimeoutMinutes min)..." -ForegroundColor Cyan
+    Write-Host "==> Waiting for /ready from a NEW container (up to $WarmUpTimeoutMinutes min)..." -ForegroundColor Cyan
     while ((Get-Date) -lt $deadline) {
         $r = Invoke-Probe "/ready"
         $elapsed = ((Get-Date) - $started).TotalSeconds
-        if ($r.Code -eq 200) { Write-Host ("==> Ready after {0:N0}s: {1}" -f $elapsed, $r.Body.Trim()) -ForegroundColor Green; return }
-        $state = if ($r.Code -eq 0) { "not reachable yet" } else { "HTTP $($r.Code): $($r.Body.Trim())" }
+        # The old container can keep answering for a while after the restart is issued: its boot
+        # token is not a deployed app, however ready it says it is.
+        $stillOld = $OldBoot -and $r.Body -match "boot=$OldBoot\b"
+        if ($r.Code -eq 200 -and -not $stillOld) { Write-Host ("==> Ready after {0:N0}s: {1}" -f $elapsed, $r.Body.Trim()) -ForegroundColor Green; return }
+        $state = if ($r.Code -eq 0) { "not reachable yet" } elseif ($stillOld) { "old container (boot=$OldBoot) still answering" } else { "HTTP $($r.Code): $($r.Body.Trim())" }
         if ($state -ne $last) { Write-Host ("    [{0,4:N0}s] {1}" -f $elapsed, $state) -ForegroundColor DarkGray; $last = $state }
         Start-Sleep -Seconds 10
     }
@@ -248,11 +259,12 @@ if ($CopyFiles) {
 
 if ($RestartApp -and -not $WhatIf) {
     # One restart per deploy: stop/start once (config writes above ran before the first start).
+    $oldBoot = if ($SkipWarmUp) { $null } else { Get-BootToken }
     Write-Host "==> Restarting '$WebAppName'..." -ForegroundColor Cyan
     az webapp stop -g $ResourceGroup -n $WebAppName | Out-Null
     az webapp start -g $ResourceGroup -n $WebAppName | Out-Null
     if (-not $SkipWarmUp) {
-        Wait-ForReady
+        Wait-ForReady -OldBoot $oldBoot
         $r = Invoke-Probe "/" "Mozilla/5.0 (deploy warm-up ping)"
         Write-Host "==> GET / -> HTTP $($r.Code)  $(Get-AppUrl)" -ForegroundColor Green
     }

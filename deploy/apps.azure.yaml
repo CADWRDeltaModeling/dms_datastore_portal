@@ -13,7 +13,9 @@ apps:
       # Real datastore data (synthetic data is only used with "demo: true").
       repo_dir: /home/data/dms_datastore_ui/continuous
       repo_level: screened
-      cache_hours: 1
+      # Data are loaded when the container starts (/ready, Azure's warm-up path, waits for it) and
+      # re-read in the background before they are a day old.
+      cache_hours: 24
 
   - path: datastore
     config:
