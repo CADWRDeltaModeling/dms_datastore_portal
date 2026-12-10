@@ -10,6 +10,13 @@ set -eu
 here="$(cd "$(dirname "$0")" && pwd)"
 cd "$here"
 
+# deploy_to_azure.ps1 normally builds the packages into the container image (deploy/Dockerfile.portal)
+# and leaves /opt/portal_baked in it, so a start-up does no installing at all.  Without that marker
+# (the plain datastore image) everything is installed here from ./src and PyPI/GitHub, as before:
+# slower (minutes) and dependent on both being reachable, but it works with any image.
+if [ -f /opt/portal_baked ]; then
+  echo "portal packages are baked into the image (build $(cat /opt/portal_baked)); not installing"
+else
 python -m pip install --upgrade "panel>=1.11.1" "panel-material-ui>=0.17.0"
 # Dependencies of the cdec-maps app that a datastore-only environment may lack (no-ops when present).
 python -m pip install --upgrade pyarrow dask aiohttp decorator lxml html5lib spatialpandas
@@ -36,6 +43,7 @@ from dvue import hosting
 from vtools.functions.error_detect import max_change_test
 from dms_datastore import auto_screen
 "
+fi
 
 # CARTO_API_KEY must be set in the App Service settings (get a key at
 # https://carto.com/basemaps/apikey) or basemap tiles show CARTO's watermark.

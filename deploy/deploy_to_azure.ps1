@@ -15,9 +15,13 @@
       2. Stages the portal, its plugins' sources and dvue from their git working trees
          (tracked + untracked-but-not-ignored files only, so data directories never upload)
          together with deploy/run_server.sh and deploy/apps.azure.yaml, and azcopy's them
-         to <share>/<RemoteAppDir>. run_server.sh installs them at start-up, so feature
-         branches can be tested before they are merged.
-      3. -RestartApp: restarts the site and waits for /ready.
+         to <share>/<RemoteAppDir> (configuration and the start script).
+      3. Builds the packages into a container image in the cloud (az acr build, deploy/Dockerfile.portal,
+         derived from the datastore image), and points the site at it. The container then starts
+         without installing anything: no PyPI, no GitHub, no per-start build. -NoImageBuild skips
+         this and puts the site back on the datastore image, where run_server.sh installs everything
+         from the share at every start (slow, but needs no registry build) -- the rollback path.
+      4. -RestartApp: restarts the site and waits for /ready from a new container.
 
     Every environment-specific value is a parameter. Use -WhatIf first: it prints what
     would be created and does an azcopy dry run, and changes nothing.
@@ -25,7 +29,8 @@
 .EXAMPLE
     ./deploy/deploy_to_azure.ps1 -CreateWebApp -WhatIf
     ./deploy/deploy_to_azure.ps1 -CreateWebApp -RestartApp
-    ./deploy/deploy_to_azure.ps1 -RestartApp          # code update
+    ./deploy/deploy_to_azure.ps1 -RestartApp                    # code update: build image, restart
+    ./deploy/deploy_to_azure.ps1 -RestartApp -NoImageBuild      # roll back to install-at-start
 #>
 [CmdletBinding()]
 param(
@@ -37,10 +42,14 @@ param(
     [string]$StorageAccountName = "dwrbdodashstore",
     [string]$FileShareName = "data",
     [string]$RemoteAppDir = "dms_datastore_portal",
+    # The container registry that holds the images, and the repository the portal image goes to.
+    [string]$AcrName = "dashcr",
+    [string]$ImageRepo = "conda-dms_datastore_portal",
     # Directory that contains the sibling repositories (dvue, cdec_maps, dms_datastore_ui, ...).
     [string]$SourceRoot = (Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $PSCommandPath))),
     [switch]$CreateWebApp,
     [switch]$CopyFiles = $true,
+    [switch]$NoImageBuild,
     [switch]$RestartApp,
     [int]$SasExpiryMinutes = 30,
     [int]$WarmUpTimeoutMinutes = 20,
@@ -248,14 +257,62 @@ function Wait-ForReady {
     throw "Timed out after $WarmUpTimeoutMinutes minutes waiting for /ready."
 }
 
+function Set-SiteImage {
+    param([string]$Image)
+    Write-Host "==> Site '$WebAppName' container image -> $Image" -ForegroundColor Cyan
+    az webapp sitecontainers update -g $ResourceGroup -n $WebAppName --container-name main --image $Image | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "Could not set the container image of '$WebAppName'." }
+}
+
+function Publish-Image {
+    # Build the portal image in the registry (no local Docker needed) from the staging tree, then use it.
+    param([string]$Stage)
+    $tag = (Get-Date).ToString("yyyyMMdd-HHmmss")
+    $login = "$AcrName.azurecr.io"
+    # A Dockerfile with Windows line endings can break line continuations: always write it with LF.
+    $text = (Get-Content -LiteralPath (Join-Path $PortalRoot "deploy\Dockerfile.portal") -Raw) -replace "`r`n", "`n"
+    [IO.File]::WriteAllText((Join-Path $Stage "Dockerfile.portal"), $text, (New-Object System.Text.UTF8Encoding($false)))
+    if ($WhatIf) {
+        Write-Host "==> -WhatIf: would run 'az acr build' for ${login}/${ImageRepo}:$tag and point '$WebAppName' at it." -ForegroundColor Yellow
+        return
+    }
+    Write-Host "==> Building ${login}/${ImageRepo}:$tag in the registry (a few minutes)..." -ForegroundColor Cyan
+    # --no-logs: the CLI still waits for the build, but does not stream its log, which crashes the CLI on
+    # Unicode progress characters under a Windows code page (and a crashed stream orphans the build).
+    az acr build -r $AcrName -t "${ImageRepo}:$tag" -t "${ImageRepo}:latest" -f (Join-Path $Stage "Dockerfile.portal") `
+        --build-arg "BUILD_ID=$tag" --no-logs $Stage -o none 2>$null
+    $buildExit = $LASTEXITCODE
+    # Trust the registry, not the exit code: the image either exists with this tag or it does not.
+    $found = az acr repository show-tags -n $AcrName --repository $ImageRepo --query "[?@=='$tag'] | [0]" -o tsv 2>$null
+    if ($buildExit -ne 0 -or $found -ne $tag) {
+        Write-Host "    the build did not produce ${ImageRepo}:$tag (exit code $buildExit); last registry runs:" -ForegroundColor Yellow
+        az acr task list-runs -r $AcrName --top 3 --query "[].{run:runId,status:status,start:startTime}" -o table 2>&1 | ForEach-Object { Write-Host "    $_" }
+        throw "Image build failed; the site was not changed. Read the log with: az acr task logs -r $AcrName"
+    }
+    Write-Host "    built ${ImageRepo}:$tag" -ForegroundColor DarkGray
+    Set-SiteImage "${login}/${ImageRepo}:$tag"
+}
+
+function Use-SourceImage {
+    # Rollback / no-build mode: the datastore image, where run_server.sh installs everything at start.
+    $image = az webapp sitecontainers list -g $ResourceGroup -n $SourceWebApp --query "[?isMain].image | [0]" -o tsv
+    if (-not $image) { throw "Could not read the container image of '$SourceWebApp'." }
+    if ($WhatIf) { Write-Host "==> -WhatIf: would put '$WebAppName' back on $image." -ForegroundColor Yellow; return }
+    Set-SiteImage $image
+}
+
 Assert-Tools
 if ($CreateWebApp) { New-PortalWebApp }
 
-if ($CopyFiles) {
+if ($CopyFiles -or -not $NoImageBuild) {
     $stage = New-Staging
-    try { Copy-ToShare -Stage $stage }
+    try {
+        if ($CopyFiles) { Copy-ToShare -Stage $stage }
+        if ($NoImageBuild) { Use-SourceImage } else { Publish-Image -Stage $stage }
+    }
     finally { Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue }
 }
+elseif ($NoImageBuild) { Use-SourceImage }
 
 if ($RestartApp -and -not $WhatIf) {
     # One restart per deploy: stop/start once (config writes above ran before the first start).

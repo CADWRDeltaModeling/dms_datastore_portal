@@ -1,0 +1,26 @@
+# The portal image: what run_server.sh used to pip-install at every container start, installed once, here.
+#
+# Built in the cloud by deploy_to_azure.ps1 (az acr build), from the staging tree it prepares:
+#   src/<package>/   the sources of the portal, its plugins and dvue (from git working trees)
+#
+# Derived from the datastore image so the scientific Python environment (/env) is the one the apps
+# already run on.  Configuration (apps.yaml, logo) and the start command stay on the Azure Files share,
+# so changing them needs no rebuild.
+ARG BASE_IMAGE=dashcr.azurecr.io/conda-dms_datastore_ui:latest
+FROM ${BASE_IMAGE}
+
+ARG BUILD_ID=dev
+ENV PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_NO_CACHE_DIR=1
+
+# Same installs, in the same order, as the fallback branch of run_server.sh.
+RUN /env/bin/python -m pip install --upgrade "panel>=1.11.1" "panel-material-ui>=0.17.0"
+RUN /env/bin/python -m pip install --upgrade pyarrow dask aiohttp decorator lxml html5lib spatialpandas
+RUN /env/bin/python -m pip install --upgrade --no-deps "git+https://github.com/CADWRDeltaModeling/vtools3.git#egg=vtools" "git+https://github.com/CADWRDeltaModeling/dms_datastore.git#egg=dms_datastore"
+
+COPY src /tmp/portal_src
+RUN export SETUPTOOLS_SCM_PRETEND_VERSION=0.0.0; for pkg in dvue cdec_maps dms_datastore_ui d1641_compliance dms_datastore_portal portal_sample_plugin; do if [ -d "/tmp/portal_src/$pkg" ]; then /env/bin/python -m pip install --no-deps --force-reinstall "/tmp/portal_src/$pkg" || exit 1; fi; done; rm -rf /tmp/portal_src
+
+# Fail the build, not the first visitor, when something did not install.
+RUN /env/bin/python -c "from importlib import metadata as m; apps = sorted(e.name for e in m.entry_points(group='dms_datastore_portal.apps')); print('portal apps:', apps); assert apps, 'no portal apps are installed'; from dvue import hosting; from vtools.functions.error_detect import max_change_test; from dms_datastore import auto_screen"
+
+RUN echo "${BUILD_ID}" > /opt/portal_baked

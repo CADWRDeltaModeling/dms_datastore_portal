@@ -9,20 +9,33 @@ any existing app.
 |---|---|
 | Web app | `deltadash` (parameter) in `dwrbdo_dash_rg` |
 | Plan | the shared `ASP-dwrbdodashrg-aa71` (P3v3) |
-| Image | same as `dwrbdodatastore` (`conda-dms_datastore_ui`) |
+| Image | `conda-dms_datastore_portal`: the datastore image plus the portal and its plugins, built by the deploy script (see below). `-NoImageBuild` puts the site back on `conda-dms_datastore_ui` |
 | Share | `dwrbdodashstore/data`, mounted at `/home/data` (as in the other apps) |
 | Code | `/home/data/dms_datastore_portal` (`run_server.sh`, `apps.yaml`, `logo.png`, `src/<package>`) |
 | Probes | health check `/health`; startup probe `/ready` |
 
 ## How it works
 
-`deploy/deploy_to_azure.ps1` stages the portal, `dvue`, `cdec_maps`, `dms_datastore_ui` and the sample plugin from
-their **git working trees** (tracked and untracked-but-not-ignored files, so data directories and caches never
-upload), adds `deploy/run_server.sh`, `deploy/apps.azure.yaml` (as `apps.yaml`) and the logo, and copies them to the
-share with azcopy. On start, `run_server.sh` installs those sources with `pip --no-deps`, checks that the plugins
-registered, and runs `dms-datastore-portal serve --config apps.yaml`. Uploading sources instead of installing from
-GitHub lets feature branches be tried on the portal **before** they are merged and published; the staging step prints
-the branch of every repository so it is clear what is being deployed.
+`deploy/deploy_to_azure.ps1` stages the portal, `dvue`, `cdec_maps`, `dms_datastore_ui`, `d1641_compliance` and the
+sample plugin from their **git working trees** (tracked and untracked-but-not-ignored files, so data directories and
+caches never upload), adds `deploy/run_server.sh`, `deploy/apps.azure.yaml` (as `apps.yaml`) and the logo, and copies
+them to the share with azcopy (configuration and the start script: changing them needs no image build).
+
+It then builds the packages **into a container image** in the registry (`az acr build`, `deploy/Dockerfile.portal`,
+derived from the datastore image, so no local Docker is needed) and points the site at the new tag. The image holds
+what `run_server.sh` used to install at every start, so a start does no `pip` and needs neither PyPI nor GitHub:
+`run_server.sh` sees `/opt/portal_baked` and goes straight to `dms-datastore-portal serve --config apps.yaml`. On the
+plain datastore image (no marker) `run_server.sh` still installs from `./src` as before, so `-NoImageBuild` is a
+working rollback. Uploading sources instead of installing from GitHub lets feature branches be tried on the portal
+**before** they are merged and published; the staging step prints the branch of every repository.
+
+Effect on a restart (measured): the app inside the container is serving about 4 s after it starts and fully warm
+(D-1641 data loaded, every tab built) about 12 s after, instead of about 2 minutes of installing first. Azure's own
+warm-up probe adds roughly 100 s on top that this does not change.
+
+The team's Azure DevOps pipeline (`docker-dash` / `CADWRDeltaModeling.conda-pack-docker`) builds conda-environment
+images from an `environment.yml` and is the way to own an image long term; this repo does not use it yet because it
+bakes in dependencies only and needs the packages on GitHub (see *Merging later*).
 
 The datastore plugin runs with `cache: restore` here: a fresh container restores the snapshot that the production
 datastore app publishes (read-only), and never warms or publishes, so the portal cannot disturb production's cache.
