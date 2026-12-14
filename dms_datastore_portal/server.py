@@ -194,6 +194,8 @@ def serve(
         show=show,
         threaded=threaded,
         static_dirs=registry.static_dirs,
+        # The browser tab title of each route (otherwise Panel says "Panel Application" everywhere).
+        title={"": registry.settings.title, **{spec.path: spec.title for spec in registry.hosted()}},
         # /health: liveness, always 200.  /ready: 200 once every app's ready hook agrees.
         extra_patterns=health_patterns("/health", "/ready", make_ready_check(registry, contexts)),
         allow_websocket_origin=["*"],

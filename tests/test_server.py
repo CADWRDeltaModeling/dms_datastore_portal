@@ -202,6 +202,19 @@ def _set_cookies(url):
         return r.status, r.headers.get_all("Set-Cookie") or []
 
 
+def test_each_route_has_its_own_browser_tab_title(live_portal):
+    import re
+
+    base, _ = live_portal
+    _get(base + "/health")
+    titles = {}
+    for path in ("/", "/alpha", "/group/beta", "/dash"):
+        status, body = _get(base + path)
+        assert status == 200, path
+        titles[path] = re.search(r"<title>(.*?)</title>", body, re.S).group(1).strip()
+    assert titles == {"/": "Test Portal", "/alpha": "Alpha App", "/group/beta": "Beta Nested", "/dash": "Dash"}
+
+
 def test_stateless_apps_get_no_identity_cookie_and_stateful_ones_still_do(live_portal):
     base, _ = live_portal
     _get(base + "/health")  # wait until the server answers
